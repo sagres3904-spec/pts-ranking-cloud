@@ -12,6 +12,12 @@ def load_disclosure_helpers():
     source = source.split("# ========= UI =========", 1)[0]
     namespace = {}
     exec(compile(source, str(app_path), "exec"), namespace)
+    # These tests isolate matching, deduplication, and Yanoshin failure handling.
+    # Official TDnet transport and completeness are covered in dedicated tests.
+    namespace["_fetch_tdnet_official_for_dates"] = lambda *_args, **_kwargs: (
+        pd.DataFrame(columns=namespace["TDNET_OFFICIAL_COLUMNS"]),
+        namespace["_empty_tdnet_official_diag"](),
+    )
     return (
         namespace["safe_attach_disclosures"],
         namespace["_determine_disclosure_target_dates"],
@@ -66,8 +72,8 @@ class CodeBackfillDateWindowTest(unittest.TestCase):
         with patch.object(self.requests_module, "get", side_effect=fake_get):
             if debug:
                 with patch.object(self.st_module, "write"), patch.object(self.st_module, "dataframe"):
-                    return self.safe_attach_disclosures(df_in, debug=True)
-            return self.safe_attach_disclosures(df_in, debug=False)
+                    return self.safe_attach_disclosures(df_in, debug=True, jst_today=datetime.date(2026, 7, 10))
+            return self.safe_attach_disclosures(df_in, debug=False, jst_today=datetime.date(2026, 7, 10))
 
     def base_today_yesterday_items(self):
         return (
@@ -216,15 +222,17 @@ class CodeBackfillDateWindowTest(unittest.TestCase):
         self.assertIn("2027年2月期 第1四半期決算短信", top5_text)
         self.assertNotIn("古いサインポスト開示", top5_text)
 
-    def test_one_base_date_uses_that_date_and_previous_day(self):
+    def test_stale_base_date_does_not_move_injected_jst_window(self):
         td_today = pd.DataFrame([{"pubdate": "2026-07-10 15:00"}])
         td_yesterday = pd.DataFrame()
 
-        target_dates = self.determine_target_dates(td_today, td_yesterday)
+        target_dates = self.determine_target_dates(
+            td_today, td_yesterday, jst_today=datetime.date(2026, 10, 26)
+        )
 
         self.assertEqual(
             target_dates,
-            {datetime.date(2026, 7, 10), datetime.date(2026, 7, 9)},
+            {datetime.date(2026, 10, 26), datetime.date(2026, 10, 25)},
         )
 
     def test_zero_base_dates_uses_injected_jst_today_and_previous_day(self):
@@ -332,7 +340,7 @@ class CodeBackfillDateWindowTest(unittest.TestCase):
             raise AssertionError(f"unexpected url: {url}")
 
         with patch.object(self.requests_module, "get", side_effect=fake_get):
-            out, err = self.safe_attach_disclosures(df_in, debug=False)
+            out, err = self.safe_attach_disclosures(df_in, debug=False, jst_today=datetime.date(2026, 7, 10))
 
         self.assertIsNone(err)
         self.assertEqual(int(out.loc[0, "開示件数"]), 1)

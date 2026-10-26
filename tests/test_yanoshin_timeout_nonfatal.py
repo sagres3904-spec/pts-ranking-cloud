@@ -1,3 +1,4 @@
+import datetime
 import pathlib
 import unittest
 from unittest.mock import patch
@@ -23,6 +24,12 @@ def load_yanoshin_helpers():
     source = source.split("# ========= UI =========", 1)[0]
     namespace = {}
     exec(compile(source, str(app_path), "exec"), namespace)
+    # These tests isolate matching, deduplication, and Yanoshin failure handling.
+    # Official TDnet transport and completeness are covered in dedicated tests.
+    namespace["_fetch_tdnet_official_for_dates"] = lambda *_args, **_kwargs: (
+        pd.DataFrame(columns=namespace["TDNET_OFFICIAL_COLUMNS"]),
+        namespace["_empty_tdnet_official_diag"](),
+    )
     return namespace["safe_attach_disclosures"], namespace["_attach_empty_disclosures"], namespace["requests"], namespace["st"]
 
 
@@ -43,12 +50,19 @@ class YanoshinTimeoutNonfatalTest(unittest.TestCase):
             ]
         )
 
-        with patch.object(
-            self.requests_module,
-            "get",
-            side_effect=self.requests_module.exceptions.ReadTimeout("read timed out"),
+        namespace = self.safe_attach_disclosures.__globals__
+        with (
+            patch.dict(namespace, {"_fetch_tdnet_official_for_dates": lambda *_args, **_kwargs: (
+                namespace["_empty_tdnet_official_df"](),
+                {**namespace["_empty_tdnet_official_diag"](), "errors": ["timeout"]},
+            )}),
+            patch.object(
+                self.requests_module,
+                "get",
+                side_effect=self.requests_module.exceptions.ReadTimeout("read timed out"),
+            ),
         ):
-            out, err = self.safe_attach_disclosures(df_in, debug=False)
+            out, err = self.safe_attach_disclosures(df_in, debug=False, jst_today=datetime.date(2026, 5, 11))
 
         self.assertEqual(err, "timeout")
         self.assertEqual(len(out), len(df_in))
@@ -78,12 +92,17 @@ class YanoshinTimeoutNonfatalTest(unittest.TestCase):
         def raise_timeout(*_args, **_kwargs):
             raise self.requests_module.exceptions.ReadTimeout("read timed out")
 
-        with patch.object(self.requests_module, "get", side_effect=raise_timeout):
-            out_debug_off, err_debug_off = self.safe_attach_disclosures(df_in, debug=False)
+        namespace = self.safe_attach_disclosures.__globals__
+        with patch.dict(namespace, {"_fetch_tdnet_official_for_dates": lambda *_args, **_kwargs: (
+            namespace["_empty_tdnet_official_df"](),
+            {**namespace["_empty_tdnet_official_diag"](), "errors": ["timeout"]},
+        )}):
+            with patch.object(self.requests_module, "get", side_effect=raise_timeout):
+                out_debug_off, err_debug_off = self.safe_attach_disclosures(df_in, debug=False, jst_today=datetime.date(2026, 5, 11))
 
-        with patch.object(self.requests_module, "get", side_effect=raise_timeout):
-            with patch.object(self.st_module, "write"):
-                out_debug_on, err_debug_on = self.safe_attach_disclosures(df_in, debug=True)
+            with patch.object(self.requests_module, "get", side_effect=raise_timeout):
+                with patch.object(self.st_module, "write"):
+                    out_debug_on, err_debug_on = self.safe_attach_disclosures(df_in, debug=True, jst_today=datetime.date(2026, 5, 11))
 
         self.assertEqual(err_debug_off, "timeout")
         self.assertEqual(err_debug_on, "timeout")
@@ -110,7 +129,7 @@ class YanoshinTimeoutNonfatalTest(unittest.TestCase):
             raise AssertionError(f"unexpected url: {url}")
 
         with patch.object(self.requests_module, "get", side_effect=fake_get):
-            out, err = self.safe_attach_disclosures(df_in, debug=False)
+            out, err = self.safe_attach_disclosures(df_in, debug=False, jst_today=datetime.date(2026, 5, 11))
 
         self.assertEqual(err, "partial: timeout")
         self.assertEqual(len(out), len(df_in))
@@ -137,11 +156,11 @@ class YanoshinTimeoutNonfatalTest(unittest.TestCase):
             raise AssertionError(f"unexpected url: {url}")
 
         with patch.object(self.requests_module, "get", side_effect=fake_get):
-            out_debug_off, err_debug_off = self.safe_attach_disclosures(df_in, debug=False)
+            out_debug_off, err_debug_off = self.safe_attach_disclosures(df_in, debug=False, jst_today=datetime.date(2026, 5, 11))
 
         with patch.object(self.requests_module, "get", side_effect=fake_get):
             with patch.object(self.st_module, "write"), patch.object(self.st_module, "dataframe"):
-                out_debug_on, err_debug_on = self.safe_attach_disclosures(df_in, debug=True)
+                out_debug_on, err_debug_on = self.safe_attach_disclosures(df_in, debug=True, jst_today=datetime.date(2026, 5, 11))
 
         self.assertEqual(err_debug_off, "partial: timeout")
         self.assertEqual(err_debug_on, "partial: timeout")

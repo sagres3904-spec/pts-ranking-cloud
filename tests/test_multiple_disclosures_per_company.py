@@ -1,3 +1,4 @@
+import datetime
 import pathlib
 import unittest
 from unittest.mock import patch
@@ -11,6 +12,12 @@ def load_disclosure_helpers():
     source = source.split("# ========= UI =========", 1)[0]
     namespace = {}
     exec(compile(source, str(app_path), "exec"), namespace)
+    # These tests isolate matching, deduplication, and Yanoshin failure handling.
+    # Official TDnet transport and completeness are covered in dedicated tests.
+    namespace["_fetch_tdnet_official_for_dates"] = lambda *_args, **_kwargs: (
+        pd.DataFrame(columns=namespace["TDNET_OFFICIAL_COLUMNS"]),
+        namespace["_empty_tdnet_official_diag"](),
+    )
     return (
         namespace["attach_disclosures"],
         namespace["_prepare_results_display_dataframe"],
@@ -55,8 +62,8 @@ class MultipleDisclosuresPerCompanyTest(unittest.TestCase):
         with patch.object(self.requests_module, "get", side_effect=fake_get):
             if debug:
                 with patch.object(self.st_module, "write"), patch.object(self.st_module, "dataframe"):
-                    return self.attach_disclosures(df_in, debug=True)
-            return self.attach_disclosures(df_in, debug=False)
+                    return self.attach_disclosures(df_in, debug=True, jst_today=datetime.date(2026, 5, 12))
+            return self.attach_disclosures(df_in, debug=False, jst_today=datetime.date(2026, 5, 12))
 
     def test_case_a_3628_keeps_three_distinct_document_urls(self):
         today = [

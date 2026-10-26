@@ -1,3 +1,4 @@
+import datetime
 import pathlib
 import unittest
 from unittest.mock import patch
@@ -11,6 +12,12 @@ def load_disclosure_helpers():
     source = source.split("# ========= UI =========", 1)[0]
     namespace = {}
     exec(compile(source, str(app_path), "exec"), namespace)
+    # These tests isolate matching, deduplication, and Yanoshin failure handling.
+    # Official TDnet transport and completeness are covered in dedicated tests.
+    namespace["_fetch_tdnet_official_for_dates"] = lambda *_args, **_kwargs: (
+        pd.DataFrame(columns=namespace["TDNET_OFFICIAL_COLUMNS"]),
+        namespace["_empty_tdnet_official_diag"](),
+    )
     return namespace["safe_attach_disclosures"], namespace["requests"], namespace["st"]
 
 
@@ -34,7 +41,10 @@ class CodeSpecificDisclosureBackfillTest(unittest.TestCase):
         cls.requests_module = requests_module
         cls.st_module = st_module
 
-    def run_attach(self, df_in, today_items, yesterday_items, code_items_by_url=None, debug=False):
+    def run_attach(
+        self, df_in, today_items, yesterday_items, code_items_by_url=None, debug=False,
+        jst_today=datetime.date(2026, 7, 10),
+    ):
         if code_items_by_url is None:
             code_items_by_url = {}
 
@@ -54,9 +64,9 @@ class CodeSpecificDisclosureBackfillTest(unittest.TestCase):
         with patch.object(self.requests_module, "get", side_effect=fake_get):
             if debug:
                 with patch.object(self.st_module, "write"), patch.object(self.st_module, "dataframe"):
-                    out, err = self.safe_attach_disclosures(df_in, debug=True)
+                    out, err = self.safe_attach_disclosures(df_in, debug=True, jst_today=jst_today)
             else:
-                out, err = self.safe_attach_disclosures(df_in, debug=False)
+                out, err = self.safe_attach_disclosures(df_in, debug=False, jst_today=jst_today)
 
         return out, err, requested_urls
 
@@ -172,6 +182,7 @@ class CodeSpecificDisclosureBackfillTest(unittest.TestCase):
             today_items,
             [],
             {"list/4199.json2": code_items},
+            jst_today=datetime.date(2026, 7, 13),
         )
 
         self.assertEqual(int(out.loc[0, "開示件数"]), 3)
@@ -205,7 +216,7 @@ class CodeSpecificDisclosureBackfillTest(unittest.TestCase):
             raise AssertionError(f"unexpected url: {url}")
 
         with patch.object(self.requests_module, "get", side_effect=fake_get):
-            out, err = self.safe_attach_disclosures(df_in, debug=False)
+            out, err = self.safe_attach_disclosures(df_in, debug=False, jst_today=datetime.date(2026, 7, 10))
 
         self.assertIsNone(err)
         self.assertEqual(int(out.loc[0, "開示件数"]), 1)
@@ -222,7 +233,7 @@ class CodeSpecificDisclosureBackfillTest(unittest.TestCase):
         )
         out, err, urls = self.run_attach(df_in, [], [], {"list/446A-130A.json2": []})
 
-        self.assertEqual(err, "no disclosure data")
+        self.assertEqual(err, "disclosures_no_candidate")
         self.assertEqual(int(out["開示件数"].sum()), 0)
         code_urls = [url for url in urls if "tdnet/list/" in url and "today.json2" not in url and "yesterday.json2" not in url]
         self.assertEqual(len(code_urls), 1)

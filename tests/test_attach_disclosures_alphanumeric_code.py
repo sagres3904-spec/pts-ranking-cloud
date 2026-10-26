@@ -1,3 +1,4 @@
+import datetime
 import pathlib
 import unittest
 from unittest.mock import patch
@@ -11,6 +12,12 @@ def load_attach_disclosures_objects():
     source = source.split("# ========= UI =========", 1)[0]
     namespace = {}
     exec(compile(source, str(app_path), "exec"), namespace)
+    # These tests isolate matching, deduplication, and Yanoshin failure handling.
+    # Official TDnet transport and completeness are covered in dedicated tests.
+    namespace["_fetch_tdnet_official_for_dates"] = lambda *_args, **_kwargs: (
+        pd.DataFrame(columns=namespace["TDNET_OFFICIAL_COLUMNS"]),
+        namespace["_empty_tdnet_official_diag"](),
+    )
     return (
         namespace["_normalize_company_code"],
         namespace["attach_disclosures"],
@@ -53,7 +60,7 @@ class AttachDisclosuresAlphanumericCodeTest(unittest.TestCase):
 
         df_in = pd.DataFrame({"code": input_codes})
         with patch.object(self.requests_module, "get", side_effect=fake_get):
-            return self.attach_disclosures(df_in, debug=False)
+            return self.attach_disclosures(df_in, debug=False, jst_today=datetime.date(2026, 3, 13))
 
     def test_case_a_normalize_alphanumeric_code_keeps_four_chars(self):
         self.assertEqual(self.normalize_company_code("446A"), "446A")

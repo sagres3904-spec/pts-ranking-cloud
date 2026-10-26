@@ -10,7 +10,7 @@ import streamlit as st
 from bs4 import BeautifulSoup
 
 
-APP_BUILD_ID = "yanoshin-redirect-dedupe-20260713"
+APP_BUILD_ID = "tdnet-completeness-20261026"
 SBI_STOCK_DETAIL_URL_BASE = (
     "https://www.sbisec.co.jp/ETGate/WPLETsiR001Control/"
     "WPLETsiR001Ilst10/getDetailOfStockPriceJP"
@@ -170,21 +170,7 @@ def _determine_disclosure_target_dates(
     td_yesterday: pd.DataFrame,
     jst_today: Optional[datetime.date] = None,
 ) -> set:
-    dates = []
-    for df in [td_today, td_yesterday]:
-        if len(df) == 0 or "pubdate" not in df.columns:
-            continue
-        for pubdate in df["pubdate"].tolist():
-            d = _extract_date_from_pubdate(pubdate)
-            if isinstance(d, datetime.date):
-                dates.append(d)
-
-    uniq = sorted(set(dates), reverse=True)
-    if len(uniq) >= 2:
-        return set(uniq[:2])
-    if len(uniq) == 1:
-        return {uniq[0], uniq[0] - datetime.timedelta(days=1)}
-
+    # A successful response can still be stale. Never derive "today" from a provider.
     if jst_today is None:
         jst_today = datetime.datetime.now(ZoneInfo("Asia/Tokyo")).date()
     return {jst_today, jst_today - datetime.timedelta(days=1)}
@@ -205,14 +191,15 @@ def _filter_code_backfill_to_target_dates(
 
 TDNET_OFFICIAL_MAIN_URL = "https://www.release.tdnet.info/inbs/I_main_00.html"
 TDNET_OFFICIAL_USER_AGENT = "pts-ranking-cloud/official-tdnet-fallback"
-TDNET_OFFICIAL_MAX_PAGES = 5
+TDNET_OFFICIAL_MAX_PAGES = 50
 TDNET_OFFICIAL_COLUMNS = ["code", "source_tag", "title", "document_url", "pubdate"]
 
 
 class _TdnetOfficialFetchError(Exception):
-    def __init__(self, diag: dict):
+    def __init__(self, diag: dict, df: Optional[pd.DataFrame] = None):
         super().__init__("tdnet official fetch failed")
         self.diag = diag
+        self.df = df
 
 
 def _empty_tdnet_official_df() -> pd.DataFrame:
@@ -409,6 +396,9 @@ def _fetch_tdnet_official_for_dates_uncached(
                 if next_url not in seen and next_url not in queue:
                     queue.append(next_url)
 
+        if any(url not in seen for url in queue):
+            diag["errors"].append(f"page limit reached: {selected_date} ({max_pages} pages)")
+
     if len(parts) > 0:
         out = pd.concat(parts, ignore_index=True).reindex(columns=TDNET_OFFICIAL_COLUMNS)
     else:
@@ -420,8 +410,9 @@ def _fetch_tdnet_official_for_dates_uncached(
 @st.cache_data(ttl=300, show_spinner=False)
 def _fetch_tdnet_official_for_dates_cached(target_dates_tuple, max_pages: int = TDNET_OFFICIAL_MAX_PAGES):
     df, diag = _fetch_tdnet_official_for_dates_uncached(target_dates_tuple, max_pages=max_pages)
-    if len(df) == 0 and len(diag.get("errors", [])) > 0:
-        raise _TdnetOfficialFetchError(diag)
+    if len(diag.get("errors", [])) > 0:
+        # Preserve usable rows, but do not cache a failed/partial fetch for five minutes.
+        raise _TdnetOfficialFetchError(diag, df)
     return df, diag
 
 
@@ -435,11 +426,16 @@ def _fetch_tdnet_official_for_dates(
         try:
             return _fetch_tdnet_official_for_dates_cached(target_dates_tuple, max_pages=max_pages)
         except _TdnetOfficialFetchError as exc:
-            return _empty_tdnet_official_df(), exc.diag
+            return exc.df if exc.df is not None else _empty_tdnet_official_df(), exc.diag
     return _fetch_tdnet_official_for_dates_uncached(target_dates_tuple, max_pages=max_pages)
 
 
-def attach_disclosures(df_in: pd.DataFrame, debug: bool = False) -> pd.DataFrame:
+def attach_disclosures(
+    df_in: pd.DataFrame,
+    debug: bool = False,
+    *,
+    jst_today: Optional[datetime.date] = None,
+) -> pd.DataFrame:
     url_today = "https://webapi.yanoshin.jp/webapi/tdnet/list/today.json2?limit=2000"
     url_yesterday = "https://webapi.yanoshin.jp/webapi/tdnet/list/yesterday.json2?limit=2000"
     code_specific_chunk_size = 40
@@ -628,7 +624,9 @@ def attach_disclosures(df_in: pd.DataFrame, debug: bool = False) -> pd.DataFrame
         source_tag="yanoshin_yesterday",
     )
     fetch_errors = [err for err in [error_today, error_yesterday] if err is not None]
-    target_dates = _determine_disclosure_target_dates(td_today, td_yesterday)
+    target_dates = _determine_disclosure_target_dates(td_today, td_yesterday, jst_today=jst_today)
+    td_today = _filter_code_backfill_to_target_dates(td_today, target_dates)
+    td_yesterday = _filter_code_backfill_to_target_dates(td_yesterday, target_dates)
 
     candidate_codes = []
     if "code" in df_in.columns:
@@ -682,21 +680,6 @@ def attach_disclosures(df_in: pd.DataFrame, debug: bool = False) -> pd.DataFrame
     code_specific_date_parseable_count = int(
         td_code_specific_with_dates["pub_date_only"].apply(lambda d: isinstance(d, datetime.date)).sum()
     )
-    base_pub_dates = []
-    for base_df in [td_today, td_yesterday]:
-        if len(base_df) > 0 and "pubdate" in base_df.columns:
-            base_pub_dates.extend(
-                [d for d in base_df["pubdate"].apply(_extract_date_from_pubdate).tolist() if isinstance(d, datetime.date)]
-            )
-    if len(base_pub_dates) == 0:
-        code_specific_dates = [
-            d for d in td_code_specific_with_dates["pub_date_only"].tolist() if isinstance(d, datetime.date)
-        ]
-        code_specific_uniq_dates = sorted(set(code_specific_dates), reverse=True)
-        if len(code_specific_uniq_dates) >= 2:
-            target_dates = set(code_specific_uniq_dates[:2])
-        elif len(code_specific_uniq_dates) == 1:
-            target_dates = {code_specific_uniq_dates[0], code_specific_uniq_dates[0] - datetime.timedelta(days=1)}
     td_code_specific = _filter_code_backfill_to_target_dates(td_code_specific_unfiltered, target_dates)
     code_specific_in_target_date_count = int(len(td_code_specific))
     code_specific_out_of_target_date_count = int(
@@ -725,10 +708,9 @@ def attach_disclosures(df_in: pd.DataFrame, debug: bool = False) -> pd.DataFrame
     if yanoshin_valid_count == 0:
         fallback_reasons.append("yanoshin valid disclosure count is zero")
 
-    tdnet_official = _empty_tdnet_official_df()
-    tdnet_official_diag = _empty_tdnet_official_diag()
-    if len(fallback_reasons) > 0:
-        tdnet_official, tdnet_official_diag = _fetch_tdnet_official_for_dates(target_dates)
+    # HTTP 200 and nonzero rows do not establish completeness. Yanoshin can miss
+    # entire time ranges while these checks pass, so always verify with TDnet.
+    tdnet_official, tdnet_official_diag = _fetch_tdnet_official_for_dates(target_dates)
 
     td = pd.concat([td_today, td_yesterday, td_code_specific, tdnet_official], ignore_index=True)
 
@@ -782,16 +764,9 @@ def attach_disclosures(df_in: pd.DataFrame, debug: bool = False) -> pd.DataFrame
     else:
         disclosure_provider = "none"
 
-    # 返ってきた中で最新の日付＝当日、次点＝前日
-    max_date = None
-    prev_date = None
-    if len(td) > 0:
-        dates = [d for d in td["pub_date_only"].tolist() if isinstance(d, datetime.date)]
-        uniq = sorted(set(dates), reverse=True)
-        if len(uniq) >= 1:
-            max_date = uniq[0]
-        if len(uniq) >= 2:
-            prev_date = uniq[1]
+    # Label the actual JST calendar dates, including when only yesterday has data.
+    max_date = max(target_dates)
+    prev_date = max_date - datetime.timedelta(days=1)
 
     def _day_tag(d: Optional[datetime.date]) -> str:
         if d is None:
@@ -1112,9 +1087,14 @@ def _short_yanoshin_error_message(exc: Exception) -> str:
     return exc.__class__.__name__
 
 
-def safe_attach_disclosures(df_in: pd.DataFrame, debug: bool = False) -> Tuple[pd.DataFrame, Optional[str]]:
+def safe_attach_disclosures(
+    df_in: pd.DataFrame,
+    debug: bool = False,
+    *,
+    jst_today: Optional[datetime.date] = None,
+) -> Tuple[pd.DataFrame, Optional[str]]:
     try:
-        df_out = attach_disclosures(df_in, debug=debug)
+        df_out = attach_disclosures(df_in, debug=debug, jst_today=jst_today)
     except requests.exceptions.RequestException as exc:
         message = _short_yanoshin_error_message(exc)
         if debug:
@@ -1130,7 +1110,14 @@ def safe_attach_disclosures(df_in: pd.DataFrame, debug: bool = False) -> Tuple[p
     attached_url_rows = int(df_out.attrs.get("yanoshin_attached_url_rows", 0))
     reason = ", ".join(dict.fromkeys(fetch_errors)) if len(fetch_errors) > 0 else ""
 
+    official_errors = df_out.attrs.get("tdnet_official_diag", {}).get("errors", [])
+    fallback_reasons = df_out.attrs.get("disclosure_fallback_reasons", [])
+    if official_errors and (fetched_count > 0 or tdnet_official_count > 0):
+        return df_out, "partial: official TDnet " + ", ".join(dict.fromkeys(official_errors))
+
     if provider == "mixed" and tdnet_official_count > 0:
+        if not fallback_reasons:
+            return df_out, None
         if debug:
             st.write("【診断】適時開示取得: Yanoshin + 公式TDnet")
         return df_out, "tdnet_official_partial"
@@ -1143,6 +1130,10 @@ def safe_attach_disclosures(df_in: pd.DataFrame, debug: bool = False) -> Tuple[p
     if provider != "none" and attached_url_rows == 0:
         if debug:
             st.write("【診断】適時開示取得: 候補銘柄該当なし")
+        return df_out, "disclosures_no_candidate"
+
+    if not official_errors and tdnet_official_count == 0 and fetched_count == 0:
+        # Successfully retrieved empty official lists are a valid no-disclosure day.
         return df_out, "disclosures_no_candidate"
 
     if failed_count > 0 and fetched_count > 0:
@@ -1403,7 +1394,7 @@ st.set_page_config(layout="wide")
 st.title("PTSナイトタイム上昇率ランキング + TDnet適時開示")
 
 debug = st.checkbox("診断表示（開発用）", value=False)
-st.caption("🟦＝当日　🟨＝前日（※Yanoshinのデータ内で最新日＝当日）")
+st.caption("🟦＝当日　🟨＝前日（日本時間）。公式TDnetで確認し、最大5分間は取得済みの情報を使います。")
 if debug:
     st.caption(f"Build: {APP_BUILD_ID}")
     st.caption("診断メモ: 価格ベースのS高判定は通常制限値幅ベースです（臨時の制限値幅拡大は未対応）。")
@@ -1473,17 +1464,24 @@ if st.button("取得して表示"):
         df2, disclosure_error = safe_attach_disclosures(df2, debug=debug)
         if disclosure_error is None:
             if debug:
-                st.write("【診断】Yanoshin開示取得: 成功")
+                st.write("【診断】適時開示取得: 成功（公式TDnetで確認）")
         elif disclosure_error == "tdnet_official_partial":
             st.warning("Yanoshinの一部取得に失敗したため、公式TDnetの取得結果で補完しています。")
         elif disclosure_error == "tdnet_official_all":
             st.warning("Yanoshinが利用できないため、公式TDnetから開示情報を取得しました。")
         elif disclosure_error == "disclosures_no_candidate":
             st.info("適時開示は取得できましたが、候補銘柄に紐づく開示はありませんでした。")
+        elif disclosure_error.startswith("partial: official TDnet "):
+            st.warning("公式TDnetの確認を完了できませんでした。取得できた開示のみ表示しており、抜けがある可能性があります。もう一度取得してください。")
         elif disclosure_error.startswith("partial:"):
             st.warning("一部の適時開示取得に失敗しました。取得できた開示のみ表示しています。")
         else:
             st.warning("適時開示の取得に失敗しました。PTS一覧のみ表示しています。")
+
+        disclosure_info = df2.attrs.get("yanoshin_debug_info", {})
+        disclosure_dates = disclosure_info.get("target_dates", [])
+        if disclosure_dates:
+            st.caption("開示の対象日（日本時間）: " + " / ".join(disclosure_dates))
 
         hit = df2[df2["開示件数"] > 0].copy()
         st.write(f"【集計】開示あり: {len(hit)} / 開示なし: {len(df2) - len(hit)}")

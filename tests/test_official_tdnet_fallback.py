@@ -54,6 +54,9 @@ class OfficialTdnetFallbackTest(unittest.TestCase):
         cls.st_module = cls.ns["st"]
         cls.requirements_before = (ROOT / "requirements.txt").read_text(encoding="utf-8")
 
+    def attach_at_fixture_date(self, df_in, debug=False):
+        return self.safe_attach(df_in, debug=debug, jst_today=datetime.date(2026, 7, 10))
+
     def setUp(self):
         cached = self.ns.get("_fetch_tdnet_official_for_dates_cached")
         if cached is not None and hasattr(cached, "clear"):
@@ -85,7 +88,7 @@ class OfficialTdnetFallbackTest(unittest.TestCase):
             return FakeResponse(text=self.fixture("tdnet_official_empty.html"))
         raise AssertionError(f"unexpected official url: {url}")
 
-    def test_01_yanoshin_success_does_not_call_official_tdnet(self):
+    def test_01_yanoshin_success_still_checks_official_tdnet(self):
         requested = []
 
         def fake_get(url, **_kwargs):
@@ -94,14 +97,14 @@ class OfficialTdnetFallbackTest(unittest.TestCase):
                 return FakeResponse({"items": [self.yanoshin_item("7523", "https://example.com/y.pdf")]})
             if "yesterday.json2" in url or "tdnet/list/7523" in url:
                 return FakeResponse({"items": []})
-            raise AssertionError(f"official should not be called: {url}")
+            return self.official_response(url)
 
         with patch.object(self.requests_module, "get", side_effect=fake_get):
-            out, err = self.safe_attach(self.df_candidates(["7523"]), debug=False)
+            out, err = self.attach_at_fixture_date(self.df_candidates(["7523"]), debug=False)
 
         self.assertIsNone(err)
-        self.assertEqual(int(out.loc[0, "開示件数"]), 1)
-        self.assertFalse(any("release.tdnet.info" in url for url in requested))
+        self.assertEqual(int(out.loc[0, "開示件数"]), 4)
+        self.assertTrue(any("release.tdnet.info" in url for url in requested))
 
     def test_02_both_yanoshin_timeouts_attach_official_tdnet_success(self):
         def fake_get(url, **_kwargs):
@@ -110,7 +113,7 @@ class OfficialTdnetFallbackTest(unittest.TestCase):
             return self.official_response(url)
 
         with patch.object(self.requests_module, "get", side_effect=fake_get):
-            out, err = self.safe_attach(self.df_candidates(["7523"]), debug=False)
+            out, err = self.attach_at_fixture_date(self.df_candidates(["7523"]), debug=False)
 
         self.assertEqual(err, "tdnet_official_all")
         self.assertEqual(int(out.loc[0, "開示件数"]), 3)
@@ -123,7 +126,7 @@ class OfficialTdnetFallbackTest(unittest.TestCase):
             return self.official_response(url)
 
         with patch.object(self.requests_module, "get", side_effect=fake_get):
-            out, err = self.safe_attach(self.df_candidates(["446A"]), debug=False)
+            out, err = self.attach_at_fixture_date(self.df_candidates(["446A"]), debug=False)
 
         self.assertEqual(err, "tdnet_official_all")
         self.assertEqual(out.loc[0, "code"], "446A")
@@ -136,7 +139,7 @@ class OfficialTdnetFallbackTest(unittest.TestCase):
             return self.official_response(url)
 
         with patch.object(self.requests_module, "get", side_effect=fake_get):
-            out, err = self.safe_attach(self.df_candidates(["7523"]), debug=False)
+            out, err = self.attach_at_fixture_date(self.df_candidates(["7523"]), debug=False)
 
         self.assertEqual(err, "tdnet_official_all")
         self.assertEqual(int(out.loc[0, "開示件数"]), 3)
@@ -152,7 +155,7 @@ class OfficialTdnetFallbackTest(unittest.TestCase):
             return self.official_response(url)
 
         with patch.object(self.requests_module, "get", side_effect=fake_get):
-            out, err = self.safe_attach(self.df_candidates(["7523"]), debug=False)
+            out, err = self.attach_at_fixture_date(self.df_candidates(["7523"]), debug=False)
 
         self.assertEqual(err, "tdnet_official_partial")
         links = [out.loc[0, f"PDFリンク{i}"] for i in [1, 2, 3]]
@@ -170,7 +173,7 @@ class OfficialTdnetFallbackTest(unittest.TestCase):
             return self.official_response(url)
 
         with patch.object(self.requests_module, "get", side_effect=fake_get):
-            out, err = self.safe_attach(self.df_candidates(["3996"]), debug=False)
+            out, err = self.attach_at_fixture_date(self.df_candidates(["3996"]), debug=False)
 
         self.assertEqual(err, "tdnet_official_partial")
         self.assertEqual(int(out.loc[0, "開示件数"]), 1)
@@ -215,7 +218,7 @@ class OfficialTdnetFallbackTest(unittest.TestCase):
             return self.official_response(url)
 
         with patch.object(self.requests_module, "get", side_effect=fake_get):
-            out, _err = self.safe_attach(self.df_candidates(["7523"]), debug=False)
+            out, _err = self.attach_at_fixture_date(self.df_candidates(["7523"]), debug=False)
 
         self.assertEqual(int(out.loc[0, "開示件数"]), 3)
         self.assertEqual(len({out.loc[0, f"PDFリンク{i}"] for i in [1, 2, 3]}), 3)
@@ -233,7 +236,7 @@ class OfficialTdnetFallbackTest(unittest.TestCase):
             return self.official_response(url)
 
         with patch.object(self.requests_module, "get", side_effect=fake_get):
-            out, _err = self.safe_attach(self.df_candidates(["7523"]), debug=False)
+            out, _err = self.attach_at_fixture_date(self.df_candidates(["7523"]), debug=False)
 
         self.assertEqual(int(out.loc[0, "開示件数"]), 3)
         self.assertIn("Yanoshin優先", out.loc[0, "開示タイトル1"])
@@ -245,7 +248,7 @@ class OfficialTdnetFallbackTest(unittest.TestCase):
             return self.official_response(url)
 
         with patch.object(self.requests_module, "get", side_effect=fake_get):
-            out, _err = self.safe_attach(self.df_candidates(["446A0", "130A"]), debug=False)
+            out, _err = self.attach_at_fixture_date(self.df_candidates(["446A0", "130A"]), debug=False)
 
         counts = dict(zip(out["code"], out["開示件数"]))
         self.assertEqual(int(counts["446A"]), 1)
@@ -270,10 +273,12 @@ class OfficialTdnetFallbackTest(unittest.TestCase):
                 return FakeResponse({"items": []})
             if "tdnet/list/7063" in url:
                 return FakeResponse({"items": code_items})
-            return FakeResponse({"items": []})
+            if "webapi.yanoshin.jp" in url:
+                return FakeResponse({"items": []})
+            return self.official_response(url)
 
         with patch.object(self.requests_module, "get", side_effect=fake_get):
-            out, err = self.safe_attach(df_in, debug=False)
+            out, err = self.attach_at_fixture_date(df_in, debug=False)
 
         self.assertIsNone(err)
         self.assertEqual(int(out.loc[0, "開示件数"]), 3)
@@ -293,20 +298,22 @@ class OfficialTdnetFallbackTest(unittest.TestCase):
                 return FakeResponse({"items": []})
             if "tdnet/list/3996" in url:
                 return FakeResponse({"items": code_items})
-            return FakeResponse({"items": []})
+            if "webapi.yanoshin.jp" in url:
+                return FakeResponse({"items": []})
+            return self.official_response(url)
 
         with patch.object(self.requests_module, "get", side_effect=fake_get):
-            out, err = self.safe_attach(df_in, debug=False)
+            out, err = self.attach_at_fixture_date(df_in, debug=False)
 
         self.assertIsNone(err)
-        self.assertEqual(int(out.loc[0, "開示件数"]), 2)
+        self.assertEqual(int(out.loc[0, "開示件数"]), 3)
 
     def test_15_official_tdnet_failure_keeps_pts_rows_empty_disclosures(self):
         def fake_get(url, **_kwargs):
             raise self.requests_module.exceptions.ReadTimeout("read timed out")
 
         with patch.object(self.requests_module, "get", side_effect=fake_get):
-            out, err = self.safe_attach(self.df_candidates(["7523", "446A"]), debug=False)
+            out, err = self.attach_at_fixture_date(self.df_candidates(["7523", "446A"]), debug=False)
 
         self.assertEqual(err, "timeout")
         self.assertEqual(len(out), 2)
@@ -319,11 +326,11 @@ class OfficialTdnetFallbackTest(unittest.TestCase):
             return self.official_response(url)
 
         with patch.object(self.requests_module, "get", side_effect=fake_get):
-            off, off_err = self.safe_attach(self.df_candidates(["7523", "446A"]), debug=False)
+            off, off_err = self.attach_at_fixture_date(self.df_candidates(["7523", "446A"]), debug=False)
 
         with patch.object(self.requests_module, "get", side_effect=fake_get):
             with patch.object(self.st_module, "write"), patch.object(self.st_module, "dataframe"):
-                on, on_err = self.safe_attach(self.df_candidates(["7523", "446A"]), debug=True)
+                on, on_err = self.attach_at_fixture_date(self.df_candidates(["7523", "446A"]), debug=True)
 
         self.assertEqual(off_err, on_err)
         for col in ["開示件数", "開示タイトル1", "PDFリンク1", "開示タイトル2", "PDFリンク2", "開示タイトル3", "PDFリンク3", "_開示上位5"]:

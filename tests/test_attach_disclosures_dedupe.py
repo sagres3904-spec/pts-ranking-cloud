@@ -1,3 +1,4 @@
+import datetime
 import pathlib
 import types
 import unittest
@@ -12,6 +13,12 @@ def load_attach_disclosures():
     source = source.split("# ========= UI =========", 1)[0]
     namespace = {}
     exec(compile(source, str(app_path), "exec"), namespace)
+    # These tests isolate matching, deduplication, and Yanoshin failure handling.
+    # Official TDnet transport and completeness are covered in dedicated tests.
+    namespace["_fetch_tdnet_official_for_dates"] = lambda *_args, **_kwargs: (
+        pd.DataFrame(columns=namespace["TDNET_OFFICIAL_COLUMNS"]),
+        namespace["_empty_tdnet_official_diag"](),
+    )
     return namespace["attach_disclosures"], namespace["requests"]
 
 
@@ -49,7 +56,7 @@ class AttachDisclosuresDedupeTest(unittest.TestCase):
 
         df_in = pd.DataFrame({"code": input_codes})
         with patch.object(self.requests_module, "get", side_effect=fake_get):
-            return self.attach_disclosures(df_in, debug=False)
+            return self.attach_disclosures(df_in, debug=False, jst_today=datetime.date(2026, 3, 12))
 
     def test_case_a_query_only_difference_is_deduped(self):
         today = [
