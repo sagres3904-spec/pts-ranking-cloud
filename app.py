@@ -10,7 +10,7 @@ import streamlit as st
 from bs4 import BeautifulSoup
 
 
-APP_BUILD_ID = "tdnet-completeness-20261026"
+APP_BUILD_ID = "tdnet-weekend-weekdays-20261115"
 SBI_STOCK_DETAIL_URL_BASE = (
     "https://www.sbisec.co.jp/ETGate/WPLETsiR001Control/"
     "WPLETsiR001Ilst10/getDetailOfStockPriceJP"
@@ -170,10 +170,18 @@ def _determine_disclosure_target_dates(
     td_yesterday: pd.DataFrame,
     jst_today: Optional[datetime.date] = None,
 ) -> set:
-    # A successful response can still be stale. Never derive "today" from a provider.
+    # Only weekdays are considered. Do not derive target dates from provider
+    # data: even an HTTP 200 response can contain stale disclosures.
+    # Sat/Sun => Fri + Thu; Mon => Mon + the previous Fri.
     if jst_today is None:
         jst_today = datetime.datetime.now(ZoneInfo("Asia/Tokyo")).date()
-    return {jst_today, jst_today - datetime.timedelta(days=1)}
+    target_dates = set()
+    day = jst_today
+    while len(target_dates) < 2:
+        if day.weekday() < 5:  # Monday=0, Friday=4
+            target_dates.add(day)
+        day -= datetime.timedelta(days=1)
+    return target_dates
 
 
 def _filter_code_backfill_to_target_dates(
@@ -764,9 +772,9 @@ def attach_disclosures(
     else:
         disclosure_provider = "none"
 
-    # Label the actual JST calendar dates, including when only yesterday has data.
+    # Label the newer/older selected weekdays, even across weekends.
     max_date = max(target_dates)
-    prev_date = max_date - datetime.timedelta(days=1)
+    prev_date = min(target_dates)
 
     def _day_tag(d: Optional[datetime.date]) -> str:
         if d is None:
@@ -1037,8 +1045,8 @@ def attach_disclosures(
         st.write("【診断】today URL有効件数:", info["today_valid_url_count"])
         st.write("【診断】pubdateサンプル先頭10:", info["pubdate_samples"])
         st.write("【診断】pub_date_onlyユニーク（新しい順）:", info["unique_pub_dates"])
-        st.write("【診断】当日とみなす日付:", info["max_date"])
-        st.write("【診断】前日とみなす日付:", info["prev_date"])
+        st.write("【診断】新しい対象日:", info["max_date"])
+        st.write("【診断】古い対象日:", info["prev_date"])
         if info["signpost_in_candidates"]:
             st.write("【診断】3996 コード指定補完取得件数:", info["signpost_code_specific_count"])
             st.write("【診断】3996 attach後 開示件数:", info["signpost_attached_count"])
@@ -1394,7 +1402,7 @@ st.set_page_config(layout="wide")
 st.title("PTSナイトタイム上昇率ランキング + TDnet適時開示")
 
 debug = st.checkbox("診断表示（開発用）", value=False)
-st.caption("🟦＝当日　🟨＝前日（日本時間）。公式TDnetで確認し、最大5分間は取得済みの情報を使います。")
+st.caption("🟦＝新しい対象日　🟨＝古い対象日（日本時間）。土日は金曜・木曜、月曜は月曜・前週金曜。公式TDnetで確認し、最大5分間は取得済みの情報を使います。")
 if debug:
     st.caption(f"Build: {APP_BUILD_ID}")
     st.caption("診断メモ: 価格ベースのS高判定は通常制限値幅ベースです（臨時の制限値幅拡大は未対応）。")
