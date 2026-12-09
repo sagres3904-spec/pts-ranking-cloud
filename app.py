@@ -1,3 +1,38 @@
+import time
+
+_script_started_at = time.perf_counter()
+
+import streamlit as st
+
+APP_BUILD_ID = "startup-lightweight-20261209"
+
+# Render the existing controls before loading data-processing dependencies.
+# Streamlit runs this script as __main__; helper-only tests can still load
+# the definitions below without rendering widgets.
+_fetch_requested = False
+if __name__ == "__main__":
+    st.set_page_config(layout="wide")
+    st.title("PTSナイトタイム上昇率ランキング + TDnet適時開示")
+
+    debug = st.checkbox("診断表示（開発用）", value=False)
+    st.caption("🟦＝新しい対象日　🟨＝古い対象日（日本時間）。土日は金曜・木曜、月曜は月曜・前週金曜。公式TDnetで確認し、最大5分間は取得済みの情報を使います。")
+    if debug:
+        st.caption(f"Build: {APP_BUILD_ID}")
+        st.caption("診断メモ: 価格ベースのS高判定は通常制限値幅ベースです（臨時の制限値幅拡大は未対応）。")
+
+    pct_min = st.text_input("上昇率(%)の下限", value="5")
+    vol_min = st.text_input("出来高の下限", value="1000")
+    ignore_volume_for_stop_high = st.checkbox("ストップ高は出来高条件を無視", value=True)
+    max_pages = st.text_input("最大ページ数（安全のため）", value="30")
+    _fetch_requested = st.button("取得して表示")
+    if debug:
+        st.caption(f"画面準備（スクリプト内）: {time.perf_counter() - _script_started_at:.3f} 秒")
+    if not _fetch_requested:
+        st.info("条件を設定して「取得して表示」を押してください。")
+        st.stop()
+
+
+# Data imports and helper definitions are only needed on a fetch run.
 import re
 import datetime
 from typing import Optional, Tuple
@@ -6,11 +41,9 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
-import streamlit as st
 from bs4 import BeautifulSoup
 
 
-APP_BUILD_ID = "tdnet-weekend-weekdays-20261115"
 SBI_STOCK_DETAIL_URL_BASE = (
     "https://www.sbisec.co.jp/ETGate/WPLETsiR001Control/"
     "WPLETsiR001Ilst10/getDetailOfStockPriceJP"
@@ -1398,21 +1431,7 @@ def filter_candidate_stocks(
 
 # ========= UI =========
 
-st.set_page_config(layout="wide")
-st.title("PTSナイトタイム上昇率ランキング + TDnet適時開示")
-
-debug = st.checkbox("診断表示（開発用）", value=False)
-st.caption("🟦＝新しい対象日　🟨＝古い対象日（日本時間）。土日は金曜・木曜、月曜は月曜・前週金曜。公式TDnetで確認し、最大5分間は取得済みの情報を使います。")
-if debug:
-    st.caption(f"Build: {APP_BUILD_ID}")
-    st.caption("診断メモ: 価格ベースのS高判定は通常制限値幅ベースです（臨時の制限値幅拡大は未対応）。")
-
-pct_min = st.text_input("上昇率(%)の下限", value="5")
-vol_min = st.text_input("出来高の下限", value="1000")
-ignore_volume_for_stop_high = st.checkbox("ストップ高は出来高条件を無視", value=True)
-max_pages = st.text_input("最大ページ数（安全のため）", value="30")
-
-if st.button("取得して表示"):
+if _fetch_requested:
     try:
         pct_min_val = _to_float_pct(pct_min)
         vol_min_val = _to_int(vol_min)
@@ -1556,20 +1575,3 @@ if st.button("取得して表示"):
 
     except Exception as e:
         st.error(f"取得に失敗しました: {e}")
-else:
-    st.info("条件を設定して「取得して表示」を押してください。")
-
-        
-
-
-
-
-
-
-
-
-
-
-
-
-
