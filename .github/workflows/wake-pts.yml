@@ -1,7 +1,10 @@
-name: Wake PTS app at 17 JST
+name: Wake PTS app on Japanese business days and holidays
 
 on:
   schedule:
+    # 12:00 JST every day; only weekends and Japanese holidays proceed.
+    - cron: '0 3 * * *'
+    # 17:00 JST Monday-Friday; only non-holidays proceed.
     - cron: '0 8 * * 1-5'
   workflow_dispatch:
 
@@ -19,7 +22,65 @@ jobs:
     env:
       PTS_APP_URL: ${{ secrets.PTS_APP_URL }}
     steps:
+      - name: Select wake-up time in Japan
+        id: calendar
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import csv
+          import datetime as dt
+          import io
+          import os
+          import urllib.request
+          from zoneinfo import ZoneInfo
+
+          # Official Cabinet Office calendar, including substitute holidays
+          # and holidays under Article 3(3). Known years are a fallback.
+          known = {
+              2026: "01-01 01-12 02-11 02-23 03-20 04-29 05-03 05-04 05-05 05-06 07-20 08-11 09-21 09-22 09-23 10-12 11-03 11-23",
+              2027: "01-01 01-11 02-11 02-23 03-21 03-22 04-29 05-03 05-04 05-05 07-19 08-11 09-20 09-23 10-11 11-03 11-23",
+          }
+
+          today = dt.datetime.now(ZoneInfo("Asia/Tokyo")).date()
+          if os.environ["EVENT_NAME"] == "workflow_dispatch":
+              run = True
+              print("Manual wake-up requested.")
+          else:
+              if today.weekday() >= 5:
+                  holiday = True
+              else:
+                  try:
+                      url = "https://www8.cao.go.jp/chosei/shukujitsu/syukujitsu.csv"
+                      with urllib.request.urlopen(url, timeout=15) as resp:
+                          data = resp.read(200_000).decode("cp932")
+                      rows = csv.reader(io.StringIO(data))
+                      next(rows)
+                      dates = {
+                          dt.datetime.strptime(row[0].strip(), "%Y/%m/%d").date()
+                          for row in rows if row and row[0].strip()
+                      }
+                      current = {d for d in dates if d.year == today.year}
+                      if len(current) < 16 or dt.date(today.year, 1, 1) not in current or dt.date(today.year, 11, 23) not in current:
+                          raise ValueError("Official holiday calendar is incomplete for this year")
+                      holiday = today in current
+                  except Exception as exc:
+                      if today.year not in known:
+                          raise SystemExit(f"Holiday calendar unavailable for {today.year}: {exc}")
+                      print(f"::warning::Using verified Cabinet Office fallback for {today.year}: {exc}")
+                      holiday = today.strftime("%m-%d") in known[today.year].split()
+
+              target = "0 3 * * *" if holiday else "0 8 * * 1-5"
+              run = os.environ["SCHEDULE"] == target
+              print(f"{today} JST: {'holiday/weekend' if holiday else 'ordinary weekday'}, wake={run}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              print("wake=" + ("true" if run else "false"), file=f)
+          PY
       - name: Check app URL
+        if: steps.calendar.outputs.wake == 'true'
         shell: bash
         run: |
           if [ -z "$PTS_APP_URL" ]; then
@@ -27,10 +88,12 @@ jobs:
             exit 1
           fi
       - name: Install browser
+        if: steps.calendar.outputs.wake == 'true'
         run: |
           python -m pip install --quiet playwright
           python -m playwright install --with-deps chromium
       - name: Open app and verify it is awake
+        if: steps.calendar.outputs.wake == 'true'
         shell: bash
         run: |
           python - <<'PY'
