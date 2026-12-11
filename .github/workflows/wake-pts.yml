@@ -2,11 +2,18 @@ name: Wake PTS app on Japanese business days and holidays
 
 on:
   schedule:
-    # 12:00 JST every day; only weekends and Japanese holidays proceed.
-    - cron: '0 3 * * *'
-    # 17:00 JST Monday-Friday; only non-holidays proceed.
-    - cron: '0 8 * * 1-5'
+    # Start slightly early to have the app ready at 12:00 / 17:00 JST.
+    # Avoid the busy start of the hour; a second run is a fallback.
+    - cron: '53 2 * * *'
+    - cron: '17 3 * * *'
+    - cron: '53 7 * * 1-5'
+    - cron: '17 8 * * 1-5'
   workflow_dispatch:
+  # Smoke-test the actual wake-up whenever this workflow is revised.
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/wake-pts.yml'
 
 permissions:
   contents: read
@@ -18,7 +25,7 @@ concurrency:
 jobs:
   wake:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     env:
       PTS_APP_URL: ${{ secrets.PTS_APP_URL }}
     steps:
@@ -44,10 +51,11 @@ jobs:
               2027: "01-01 01-11 02-11 02-23 03-21 03-22 04-29 05-03 05-04 05-05 07-19 08-11 09-20 09-23 10-11 11-03 11-23",
           }
 
-          today = dt.datetime.now(ZoneInfo("Asia/Tokyo")).date()
-          if os.environ["EVENT_NAME"] == "workflow_dispatch":
+          now = dt.datetime.now(ZoneInfo("Asia/Tokyo"))
+          today = now.date()
+          if os.environ["EVENT_NAME"] in {"workflow_dispatch", "push"}:
               run = True
-              print("Manual wake-up requested.")
+              print(f"{now.isoformat()}: manual or workflow-change smoke test.")
           else:
               if today.weekday() >= 5:
                   holiday = True
@@ -72,9 +80,13 @@ jobs:
                       print(f"::warning::Using verified Cabinet Office fallback for {today.year}: {exc}")
                       holiday = today.strftime("%m-%d") in known[today.year].split()
 
-              target = "0 3 * * *" if holiday else "0 8 * * 1-5"
-              run = os.environ["SCHEDULE"] == target
-              print(f"{today} JST: {'holiday/weekend' if holiday else 'ordinary weekday'}, wake={run}")
+              allowed = {"53 2 * * *", "17 3 * * *"} if holiday else {"53 7 * * 1-5", "17 8 * * 1-5"}
+              # Do not let a severely delayed cron run wake the app overnight.
+              earliest = dt.time(11, 45) if holiday else dt.time(16, 45)
+              latest = dt.time(14, 30) if holiday else dt.time(21, 30)
+              local_time = now.time()
+              run = os.environ["SCHEDULE"] in allowed and earliest <= local_time < latest
+              print(f"{now.isoformat()}: {'holiday/weekend' if holiday else 'ordinary weekday'}, schedule={os.environ['SCHEDULE']}, wake={run}")
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
               print("wake=" + ("true" if run else "false"), file=f)
@@ -100,32 +112,81 @@ jobs:
           import os
           import time
           from urllib.parse import urlsplit
-          from playwright.sync_api import sync_playwright, TimeoutError as BrowserTimeout
+          from playwright.sync_api import sync_playwright, Error as BrowserError
 
           url = os.environ["PTS_APP_URL"]
           parsed = urlsplit(url)
           if parsed.scheme != "https" or not (parsed.hostname or "").endswith(".streamlit.app"):
               raise SystemExit("Expected an HTTPS Streamlit Community Cloud app URL.")
+
+          title = "PTSナイトタイム上昇率ランキング + TDnet適時開示"
           with sync_playwright() as p:
               browser = p.chromium.launch(headless=True)
-              page = browser.new_page()
-              page.goto(url, wait_until="domcontentloaded", timeout=60_000)
-              end = time.monotonic() + 100
-              clicked = False
-              while time.monotonic() < end:
-                  heading = page.get_by_text("PTSナイトタイム上昇率ランキング + TDnet適時開示", exact=True)
-                  if heading.first.is_visible():
-                      print("PTS app initial screen verified.")
-                      browser.close()
-                      break
-                  wake = page.get_by_role("button", name="Yes, get this app back up!")
-                  if not clicked and wake.first.is_visible():
-                      wake.first.click(timeout=10_000)
-                      clicked = True
-                      print("Wake button clicked.")
-                  if "share.streamlit.io" in page.url or "login.streamlit.io" in page.url:
-                      raise SystemExit("Streamlit authentication may be required. No credentials are provided.")
-                  page.wait_for_timeout(2000)
-              else:
-                  raise SystemExit("Could not verify the PTS app screen. Check the app visibility and wake status.")
+              try:
+                  page = browser.new_page()
+                  started = time.monotonic()
+                  deadline = started + 360
+                  last_load = -1e9
+                  last_click = -1e9
+                  clicks = 0
+                  loads = 0
+                  previous_state = None
+
+                  def log(message):
+                      print(f"[{time.monotonic() - started:.1f}s] {message}", flush=True)
+
+                  def visible(locator):
+                      try:
+                          return locator.first.is_visible()
+                      except BrowserError:
+                          return False
+
+                  def navigate():
+                      global last_load, loads
+                      last_load = time.monotonic()
+                      loads += 1
+                      try:
+                          # Revisit exactly the configured app URL, including after waking.
+                          response = page.goto(url, wait_until="domcontentloaded", timeout=25_000)
+                          log(f"Navigation {loads}; HTTP {response.status if response else 'unknown'}")
+                      except BrowserError as exc:
+                          log(f"Navigation {loads} did not complete: {type(exc).__name__}")
+
+                  navigate()
+                  while time.monotonic() < deadline:
+                      heading = page.get_by_role("heading", name=title, exact=False)
+                      fetch_button = page.get_by_role("button", name="取得して表示", exact=True)
+                      if visible(heading) and visible(fetch_button):
+                          log(f"PTS app initial screen verified (wake clicks={clicks}, visits={loads}).")
+                          break
+
+                      host = (urlsplit(page.url).hostname or "").lower()
+                      if host in {"share.streamlit.io", "login.streamlit.io"}:
+                          raise SystemExit("Streamlit authentication required; no credentials are supplied.")
+                      wake = page.get_by_role("button", name="Yes, get this app back up!", exact=False)
+                      sleeping = visible(wake)
+                      state = "sleep page" if sleeping else "waiting for app UI"
+                      if state != previous_state:
+                          log(state)
+                          previous_state = state
+
+                      now = time.monotonic()
+                      if sleeping and clicks < 3 and now - last_click >= 70:
+                          try:
+                              wake.first.click(timeout=10_000)
+                              clicks += 1
+                              last_click = time.monotonic()
+                              log(f"Wake button clicked ({clicks}/3).")
+                          except BrowserError as exc:
+                              last_click = time.monotonic()
+                              log(f"Wake click did not complete: {type(exc).__name__}")
+                      # The sleeping view sometimes remains stale after the server is up.
+                      # Give the wake request time to settle, then revisit the URL.
+                      if now - last_load >= 25 and now - last_click >= 15:
+                          navigate()
+                      page.wait_for_timeout(2000)
+                  else:
+                      raise SystemExit(f"PTS app UI could not be verified after {loads} visits and {clicks} wake clicks.")
+              finally:
+                  browser.close()
           PY
